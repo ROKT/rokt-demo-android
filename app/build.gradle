@@ -84,7 +84,6 @@ dependencies {
     implementation Libs.AndroidX.Activity.activityCompose
     implementation Libs.AndroidX.Compose.foundation
     implementation Libs.AndroidX.Compose.layout
-    implementation Libs.AndroidX.Compose.uiUtil
     implementation Libs.AndroidX.Compose.tooling
     implementation Libs.AndroidX.Compose.navigation
     implementation Libs.AndroidX.Lifecycle.viewModelCompose
@@ -104,8 +103,6 @@ dependencies {
 
     // Test
     testImplementation Libs.Test.Ext.junit
-    testImplementation Libs.Test.core
-    testImplementation Libs.Test.rules
     testImplementation Libs.Test.mockk
     testImplementation Libs.Test.truth
     testImplementation Libs.Test.coroutines
