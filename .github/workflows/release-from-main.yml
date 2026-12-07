@@ -86,9 +86,28 @@ jobs:
         with:
           artifacts: app-release.apk
           makeLatest: true
+          skipIfReleaseExists: true
           tag: ${{ steps.version-name.outputs.version_name }}
           # Tag the commit this run releases, not main's tip when the step runs.
           commit: ${{ github.sha }}
           body: |
             ## Release notes:
             ${{ steps.release-notes.outputs.release_notes }}
+
+      - name: Verify GitHub release APK
+        if: steps.version-name.outputs.is_snapshot == 'false'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.version-name.outputs.version_name }}
+        run: |
+          if ! release_json=$(gh release view --repo "$GITHUB_REPOSITORY" \
+            --json assets,isDraft -- "${RELEASE_TAG:?Missing release tag}"); then
+            echo '::error::Could not read the GitHub release for this version.' >&2
+            exit 1
+          fi
+          if ! jq -e '.isDraft == false and any(.assets[]; .name == "app-release.apk" and .state == "uploaded" and .size > 0)' \
+            <<< "$release_json" >/dev/null; then
+            echo '::error::Expected a published GitHub release with an uploaded, non-empty app-release.apk.' >&2
+            exit 1
+          fi
