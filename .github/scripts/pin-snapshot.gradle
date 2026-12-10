@@ -1,0 +1,21 @@
+def pins = [
+    "roktsdk": System.getenv("SNAPSHOT_BUILD"),
+    "roktsdk-contracts": System.getenv("CONTRACTS_BUILD"),
+]
+
+allprojects {
+    configurations.configureEach {
+        resolutionStrategy.eachDependency { details ->
+            if (details.requested.group != "com.rokt") {
+                return
+            }
+            def pin = pins[details.requested.name]
+            if (pin) {
+                details.useVersion(pin)
+                details.because("the snapshot publication this run builds")
+            } else if (details.requested.version?.endsWith("-SNAPSHOT")) {
+                throw new GradleException("com.rokt:${details.requested.name}:${details.requested.version} has no pinned snapshot build")
+            }
+        }
+    }
+}

@@ -1,22 +1,32 @@
 name: Trigger Snapshot build to Firebase
 
 on:
-  repository_dispatch:
-    types:
-      - snapshot-build
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Snapshot version to build even if already distributed (X.Y.Z-SNAPSHOT); empty builds the latest new one
+        required: false
+        default: ""
 
-permissions:
-  id-token: write
-  contents: read
+permissions: {}
 
-env:
-  VERSION_NAME: ${{ github.event.client_payload.version_name }}
-  RELEASE_NOTES: ${{ github.event.client_payload.release_notes }}
+concurrency:
+  group: trigger-snapshot-to-firebase-${{ inputs.version != '' && 'forced' || 'poll' }}
+  cancel-in-progress: false
 
 jobs:
-  build-apk:
+  resolve-snapshot:
     runs-on: ubuntu-latest
-    environment: release
+    if: inputs.version != '' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      build: ${{ steps.resolve.outputs.build }}
+      contracts: ${{ steps.resolve.outputs.contracts }}
+      new: ${{ steps.decide.outputs.new }}
 
     steps:
       - name: Checkout
@@ -24,14 +34,67 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Update version
+      - name: Test snapshot selection
+        run: python3 -I -m unittest discover -s .github/scripts -p 'test_*.py'
+
+      - name: Resolve latest snapshot
+        id: resolve
+        env:
+          FORCED_VERSION: ${{ inputs.version }}
+        run: python3 -I .github/scripts/snapshot.py resolve
+
+      - name: Check whether the snapshot was attempted
+        id: distributed
+        if: steps.resolve.outputs.build != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: snapshot-distributed
+          key: snapshot-distributed-${{ steps.resolve.outputs.build }}
+          lookup-only: true
+
+      - name: Decide
+        id: decide
+        env:
+          FORCED_VERSION: ${{ inputs.version }}
+          SNAPSHOT_BUILD: ${{ steps.resolve.outputs.build }}
+          CACHE_HIT: ${{ steps.distributed.outputs.cache-hit }}
+        run: python3 -I .github/scripts/snapshot.py decide
+
+  build-apk:
+    runs-on: ubuntu-latest
+    needs: resolve-snapshot
+    if: needs.resolve-snapshot.outputs.new == 'true'
+    environment: release
+    permissions:
+      contents: read
+    env:
+      VERSION_NAME: ${{ needs.resolve-snapshot.outputs.version }}
+      SNAPSHOT_BUILD: ${{ needs.resolve-snapshot.outputs.build }}
+      CONTRACTS_BUILD: ${{ needs.resolve-snapshot.outputs.contracts }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Pin the snapshot
         run: |
+          if ! [[ $VERSION_NAME =~ ^[0-9]+\.[0-9]+\.[0-9]+-SNAPSHOT$ ]]; then
+            echo "Refusing version name $VERSION_NAME" >&2
+            exit 1
+          fi
+          for build in "$SNAPSHOT_BUILD" "$CONTRACTS_BUILD"; do
+            if ! [[ $build =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]{8}\.[0-9]{6}-[1-9][0-9]*$ ]]; then
+              echo "Refusing snapshot build $build" >&2
+              exit 1
+            fi
+          done
           echo "Updating version name to $VERSION_NAME"
           sed -i "s/version_name=.*/version_name=$VERSION_NAME/" gradle.properties
-          cat gradle.properties
-          echo "Updating ROKT SDK version"
-          sed -i "s/rokt = .*/rokt = \"com.rokt:roktsdk:${VERSION_NAME}\"/" buildSrc/src/main/java/dependencies.kt
-          cat buildSrc/src/main/java/dependencies.kt
+          echo "Pinning roktsdk $SNAPSHOT_BUILD and roktsdk-contracts $CONTRACTS_BUILD"
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cp .github/scripts/pin-snapshot.gradle "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/"
 
       - name: Build APK
         uses: ./.github/actions/build-apk
@@ -50,7 +113,10 @@ jobs:
 
   publish-build-to-firebase:
     runs-on: ubuntu-latest
-    needs: build-apk
+    needs: [resolve-snapshot, build-apk]
+    permissions:
+      id-token: write
+      contents: read
 
     steps:
       - name: Checkout
@@ -72,4 +138,22 @@ jobs:
           workload_identity_provider: ${{ secrets.WORKLOAD_IDENTITY_PROVIDER }}
           firebase_app_id: ${{ secrets.FIREBASE_APP_ID }}
           testing_groups: ${{ secrets.SNAPSHOT_TESTING_GROUPS }}
-          release_notes: ${{ env.RELEASE_NOTES }}
+          release_notes: Snapshot build ${{ needs.resolve-snapshot.outputs.version }}
+
+  record-snapshot:
+    runs-on: ubuntu-latest
+    needs: [resolve-snapshot, build-apk, publish-build-to-firebase]
+    if: ${{ !cancelled() && needs.resolve-snapshot.outputs.new == 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    permissions: {}
+
+    steps:
+      - name: Write marker
+        env:
+          SNAPSHOT_BUILD: ${{ needs.resolve-snapshot.outputs.build }}
+        run: printf '%s\n' "$SNAPSHOT_BUILD" > snapshot-distributed
+
+      - name: Record the snapshot as attempted
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: snapshot-distributed
+          key: snapshot-distributed-${{ needs.resolve-snapshot.outputs.build }}
