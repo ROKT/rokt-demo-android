@@ -26,6 +26,7 @@ jobs:
         run: |
           echo "Updating version name to $VERSION_NAME"
           sed -i "s/version_name=.*/version_name=$VERSION_NAME/" gradle.properties
+          printf '%s\n' "$VERSION_NAME" > VERSION
           echo "Incrementing version code"
           VERSION_CODE=$(grep "version_code" gradle.properties | cut -d'=' -f2)
           NEW_VERSION_CODE=$((VERSION_CODE + 1))

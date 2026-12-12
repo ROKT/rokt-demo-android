@@ -29,6 +29,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           version=$({ grep '^version_name=' gradle.properties || true; } | cut -d'=' -f2)
+          recorded=$(tr -d '[:space:]' < VERSION 2>/dev/null || true)
+          if [[ "$recorded" != "$version" ]]; then
+            echo "::error::VERSION says '${recorded}' but gradle.properties says version_name=${version}. Set both to the same version." >&2
+            exit 1
+          fi
           if [[ -z "$version" || "$version" == *SNAPSHOT* ]]; then
             echo "version_name is '${version}': nothing to release"
             echo "release=false" >> "$GITHUB_OUTPUT"
