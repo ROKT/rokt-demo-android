@@ -10,7 +10,49 @@ permissions:
   contents: write
 
 jobs:
+  unreleased-version:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      release: ${{ steps.check.outputs.release }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check whether version_name has a GitHub release
+        id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$({ grep '^version_name=' gradle.properties || true; } | cut -d'=' -f2)
+          if [[ -z "$version" || "$version" == *SNAPSHOT* ]]; then
+            echo "version_name is '${version}': nothing to release"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          apk='[.assets[] | select(.name == "app-release.apk" and .state == "uploaded" and .size > 0)] | length'
+          if out=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${version}" --jq "$apk" 2>&1); then
+            if [[ "$out" == "0" ]]; then
+              echo "::error::The ${version} GitHub release has no uploaded app-release.apk. Upload it, or delete the release so the next push releases it again." >&2
+              exit 1
+            fi
+            echo "${version} is already released: nothing to release"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          elif [[ "$out" == *"HTTP 404"* ]]; then
+            echo "${version} has no GitHub release yet"
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Could not read the GitHub release for ${version}: ${out}" >&2
+            exit 1
+          fi
+
   build-apk:
+    needs: unreleased-version
+    if: needs.unreleased-version.outputs.release == 'true'
     runs-on: ubuntu-latest
     environment: release
     steps:
