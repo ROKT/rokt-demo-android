@@ -1,9 +1,22 @@
 name: Release from main
 
 on:
+  # Only a push whose net change includes VERSION releases. The publisher pushes a release up to and including
+  # the commit that sets VERSION, and the merges after it as a separate push that starts no run.
   push:
     branches:
       - main
+    paths:
+      - VERSION
+  # Run it by hand from main to retry a version whose release failed, for example after a fix that left VERSION
+  # unchanged. Give a commit on main to release the version at that commit, for example its fix after a later
+  # version has landed. A version that already has a GitHub release is never released again.
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full commit id on main to release (default main's tip)
+        required: false
+        default: ''
 
 permissions:
   id-token: write
@@ -11,15 +24,54 @@ permissions:
 
 jobs:
   unreleased-version:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
     outputs:
       release: ${{ steps.check.outputs.release }}
+      sha: ${{ steps.commit.outputs.sha }}
+      latest: ${{ steps.commit.outputs.latest }}
     steps:
+      - name: Pick the commit to release
+        id: commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED: ${{ inputs.commit }}
+        run: |
+          # The job's `if` compares without regard to case, so check the branch exactly here.
+          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "::error::Run this from main, not ${GITHUB_REF}" >&2
+            exit 1
+          fi
+          REQUESTED=$(printf '%s' "$REQUESTED" | tr 'A-F' 'a-f')
+          if [[ -z "$REQUESTED" || "$REQUESTED" == "$GITHUB_SHA" ]]; then
+            echo "sha=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+            echo "latest=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ ! "$REQUESTED" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::commit must be a full 40-character commit id" >&2
+            exit 1
+          fi
+          # The requested commit must be on main: main's tip is ahead of it.
+          if ! status=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${REQUESTED}...${GITHUB_SHA}" --jq .status 2>&1); then
+            echo "::error::Could not compare ${REQUESTED} with main: ${status}" >&2
+            exit 1
+          fi
+          if [[ "$status" != "ahead" ]]; then
+            echo "::error::${REQUESTED} is not on main (compare status: ${status})" >&2
+            exit 1
+          fi
+          echo "Releasing ${REQUESTED}, behind main's tip"
+          echo "sha=${REQUESTED}" >> "$GITHUB_OUTPUT"
+          echo "latest=false" >> "$GITHUB_OUTPUT"
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ steps.commit.outputs.sha }}
           persist-credentials: false
 
       - name: Check whether version_name has a GitHub release
@@ -64,6 +116,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.unreleased-version.outputs.sha }}
           persist-credentials: false
 
       - name: Build APK
@@ -83,12 +136,13 @@ jobs:
 
   publish-to-firebase-and-tag:
     runs-on: ubuntu-latest
-    needs: build-apk
+    needs: [unreleased-version, build-apk]
 
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.unreleased-version.outputs.sha }}
           persist-credentials: false
 
       - name: Download APK artifact
@@ -132,11 +186,11 @@ jobs:
         if: steps.version-name.outputs.is_snapshot == 'false'
         with:
           artifacts: app-release.apk
-          makeLatest: true
+          makeLatest: ${{ needs.unreleased-version.outputs.latest }}
           skipIfReleaseExists: true
           tag: ${{ steps.version-name.outputs.version_name }}
           # Tag the commit this run releases, not main's tip when the step runs.
-          commit: ${{ github.sha }}
+          commit: ${{ needs.unreleased-version.outputs.sha }}
           body: |
             ## Release notes:
             ${{ steps.release-notes.outputs.release_notes }}

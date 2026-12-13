@@ -72,8 +72,10 @@ Workflows and actions are defined in the `.github` directory.
 ## How to release the app
 
 - Set `version_name` in `gradle.properties` and the same version in `VERSION`, and increment `version_code`
-- Push the change to `main`. `Release from main` builds, distributes and creates the GitHub release for a version
-  that has no GitHub release yet, after a reviewer approves the `release` environment
+- Push the change to `main`. A push that changes `VERSION` starts `Release from main`, which builds, distributes
+  and creates the GitHub release at that push's commit, if the version has no GitHub release yet, after a reviewer
+  approves the `release` environment. If that release fails, fix it on `main` and run `Release from main` by hand
+  from the Actions tab. If a later version has landed since, give the fix's commit id so it releases that version
 - To distribute a build without a release, dispatch `Distribute to Firebase` from the Actions tab on GitHub
 
 ## Project architecture
