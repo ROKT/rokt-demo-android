@@ -3,7 +3,10 @@ package com.rokt.roktdemo.ui.layouts
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.gson.Gson
+import com.google.gson.JsonElement
+import com.google.gson.JsonObject
 import com.rokt.roktdemo.ui.demo.RoktExecutor
+import com.rokt.roktdemo.ui.layouts.model.DemoCatalogItem
 import com.rokt.roktdemo.ui.layouts.model.DemoLayoutConfig
 import com.rokt.roktdemo.ui.layouts.model.DemoLayoutSlotConfig
 import com.rokt.roktdemo.ui.layouts.model.DemoModeConfig
@@ -51,7 +54,7 @@ constructor(
         } else {
             try {
                 val qrData = Gson().fromJson(rawData, PreviewData::class.java)
-                Timber.d(rawData)
+                Timber.d("Scanned a preview QR code (%d characters)", rawData.length)
                 _state.update { UiState(data = ScanQrState(scannedData = qrData)) }
                 Timer().schedule(
                     timerTask { executePreview(embeddedWidget) },
@@ -98,10 +101,12 @@ private fun getDemoConfig(previewData: PreviewData): String? {
     previewData.layoutVariantIds?.let { layoutVariantIds ->
         val slots = mutableListOf<DemoLayoutSlotConfig>()
         previewData.creativeIds.forEachIndexed { index, creativeId ->
+            val catalogItems = catalogItemsFor(previewData.catalogItems, index)
             val slot =
                 DemoLayoutSlotConfig(
                     layoutVariantId = layoutVariantIds[index % layoutVariantIds.count()],
                     creativeId = creativeId,
+                    catalogItems = catalogItems,
                 )
             slots.add(slot)
         }
@@ -120,6 +125,44 @@ private fun getDemoConfig(previewData: PreviewData): String? {
         return Gson().toJson(demoConfig)
     }
     return null
+}
+
+/**
+ * A slot's real products from the QR code, or null when it names none. Read leniently: a slot that
+ * is not a list, an entry that is not an object, and an item with a missing or blank variant or
+ * product id are left out; a `copy` keeps only its string values.
+ */
+internal fun catalogItemsFor(
+    catalogItems: JsonElement?,
+    index: Int,
+): List<DemoCatalogItem>? {
+    val slots = catalogItems?.takeIf { it.isJsonArray }?.asJsonArray ?: return null
+    if (index >= slots.size()) return null
+    val slot = slots[index].takeIf { it.isJsonArray }?.asJsonArray ?: return null
+    return slot
+        .mapNotNull { entry ->
+            val item = entry.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+            val itemId = item.stringOrNull("item_id")?.trim()
+            val groupId = item.stringOrNull("group_id")?.trim()
+            if (itemId.isNullOrEmpty() || groupId.isNullOrEmpty()) return@mapNotNull null
+            val copy =
+                item
+                    .get("copy")
+                    ?.takeIf { it.isJsonObject }
+                    ?.asJsonObject
+                    ?.entrySet()
+                    ?.mapNotNull { (key, value) ->
+                        value.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
+                            ?.let { key to it.asString }
+                    }?.toMap()
+                    ?.takeIf { it.isNotEmpty() }
+            DemoCatalogItem(itemId = itemId, groupId = groupId, copy = copy)
+        }.takeIf { it.isNotEmpty() }
+}
+
+private fun JsonObject.stringOrNull(key: String): String? {
+    val value = get(key) ?: return null
+    return if (value.isJsonPrimitive && value.asJsonPrimitive.isString) value.asString else null
 }
 
 data class ScanQrState(

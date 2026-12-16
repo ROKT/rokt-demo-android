@@ -16,7 +16,9 @@ object RoktExecutor {
         scope: CoroutineScope,
         onPlacementFailure: () -> Unit = {},
     ) {
-        Timber.d("Calling Execute with identifier $viewName, attributes $attributes and placeholders $placeholders")
+        // Attribute values can carry a scanned preview's product ids, so only the keys are logged.
+        val attributeKeys = attributes?.keys?.sorted()
+        Timber.d("Calling Execute with identifier $viewName, attribute keys $attributeKeys and placeholders ${placeholders?.keys}")
         scope.launch {
             Rokt
                 .selectPlacements(
